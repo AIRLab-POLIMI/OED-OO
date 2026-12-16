@@ -13,7 +13,7 @@ def run_eval(device='0', ckpt_path=''):
                     --use_env \
                     main.py \
                     --train_annotations_file star_train.json \
-                    --test_annotations_file star_val.json \
+                    --test_annotations_file star_test.json \
                     --num_spatial_classes 9 \
                     --num_contacting_classes 18 \
                     --dataset_file star_single \
@@ -31,4 +31,4 @@ def run_eval(device='0', ckpt_path=''):
 
 if __name__ == "__main__":
     device = '0'
-    run_eval(device=device, ckpt_path='exps/spatial_sgdet_star/checkpoint_12.pth')
+    run_eval(device=device, ckpt_path='exps/spatial_sgdet_star/checkpoint_best.pth')

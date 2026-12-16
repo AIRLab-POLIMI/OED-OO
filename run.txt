@@ -3,7 +3,7 @@ docker rmi busso/oed_*
 
 ----------------------------------------
 
-tmux new -s oed_base_train / test - oed_mod_train / test
+tmux new -s oed_base_train / test - oed_mod_train / test 123
 
 # Press: Ctrl-b  then  d
 

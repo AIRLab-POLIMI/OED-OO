@@ -13,14 +13,20 @@ def run_train(device='0', tag='temporal_sgdet'):
                     --use_env \
                     main.py \
                     --pretrained exps/spatial_sgdet_agstar_partial/checkpoint_16.pth \
-                    --output_dir exps/{tag}/ \
                     --train_annotations_file agstar_train_partial.json \
+                    --test_annotations_file agstar_val_partial.json \
+                    --val_interval 1 \
+                    --patience 3 \
+                    --early_stop_set with \
+                    --early_stop_metric R@50 \
+                    --output_dir exps/{tag}/ \
                     --dataset_file ag_multi \
+                    --data_path data \
                     --backbone resnet50 \
                     --num_queries 100 \
                     --dec_layers_hopd 6 \
                     --dec_layers_interaction 6 \
-                    --epochs 6 \
+                    --epochs 10 \
                     --lr_drop 3 \
                     --batch_size 1 \
                     --num_workers 0 \

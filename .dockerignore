@@ -4,3 +4,5 @@ scripts/
 run.txt
 .git
 __pycache__
+tmp/
+slurm/

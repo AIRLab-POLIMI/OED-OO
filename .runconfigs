@@ -5,4 +5,4 @@ container_name: {user}_GPU{args.gpu}_{date}
 # -m 16G limits the container's memory to 16 GB (adjust as needed)
 # -v mounts a directory from the host into the container (host_path:container_path)
 # -p forwards a port from the container to the host (host_port:container_port)
-docker_args: -m 24G -v ~/storage/OED/data:/oed/data -v ~/storage/OED/exps:/oed/exps -v ~/storage/OED/scripts:/oed/scripts -v /megaverse/datasets/shared/action-genome/frames:/oed/data/action-genome/frames -v /megaverse/datasets/shared/charades/Charades_v1_480:/oed/data/action-genome/videos -p 8687:8687
+docker_args: -m 24G -e XDG_CACHE_HOME=/oed/exps/.cache -e TORCH_HOME=/oed/exps/.cache/torch -e HF_HOME=/oed/exps/.cache/huggingface -e TMPDIR=/tmp -v ~/storage/OED/data:/oed/data -v ~/storage/OED/exps:/oed/exps -v ~/storage/OED/scripts:/oed/scripts -v ~/storage/OED/tmp:/tmp -v /megaverse/datasets/shared/action-genome/frames:/oed/data/action-genome/frames -v /megaverse/datasets/shared/charades/Charades_v1_480:/oed/data/action-genome/videos -p 8686:8686
