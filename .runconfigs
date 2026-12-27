@@ -1,4 +1,4 @@
-image_name: busso/oed_mod:v1
+image_name: busso/oed_mod:v2
 container_name: {user}_GPU{args.gpu}_{date}
 
 # List of additional arguments to pass to 'docker run' every time.

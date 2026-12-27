@@ -154,6 +154,79 @@ class CDNDSGG(nn.Module):
                                                 outputs_obj_coord[-min_dec_layers_num : -1], outputs_attn_class[-min_dec_layers_num : -1], \
                                                 outputs_spatial_class[-min_dec_layers_num : -1], outputs_contacting_class[-min_dec_layers_num : -1])]
 
+class CDNDSGGOO(nn.Module):
+
+    def __init__(self, backbone, transformer, num_obj_classes, num_queries, aux_loss=False, args=None):
+        super().__init__()
+        self.num_queries = num_queries
+        self.transformer = transformer
+        hidden_dim = transformer.d_model
+
+        self.query_embed = nn.Embedding(num_queries, hidden_dim)
+        self.subj_class_embed = nn.Linear(hidden_dim, num_obj_classes)       # Option A: no empty class
+        self.obj_class_embed = nn.Linear(hidden_dim, num_obj_classes + 1)
+        self.spatial_class_embed = nn.Linear(hidden_dim, args.num_spatial_classes)
+        self.contacting_class_embed = nn.Linear(hidden_dim, args.num_contacting_classes)
+        self.sub_bbox_embed = MLP(hidden_dim, hidden_dim, 4, 3)
+        self.obj_bbox_embed = MLP(hidden_dim, hidden_dim, 4, 3)
+
+        self.input_proj = nn.Conv2d(backbone.num_channels, hidden_dim, kernel_size=1)
+        self.backbone = backbone
+        self.aux_loss = aux_loss
+        self.dec_layers_hopd = args.dec_layers_hopd
+        self.dec_layers_interaction = args.dec_layers_interaction
+
+        self.fuse_semantic_pos = args.fuse_semantic_pos
+        assert not self.fuse_semantic_pos, 'semantic fusion is not adapted to the subject head'
+
+        self.ins_temporal_embed_head = args.query_temporal_interaction
+        self.rel_temporal_embed_head = (args.relation_temporal_interaction and args.temporal_embed_head) \
+                                       or args.query_temporal_interaction
+        if self.ins_temporal_embed_head:
+            self.temporal_subj_class_embed = copy.deepcopy(self.subj_class_embed)
+            self.temporal_obj_class_embed = copy.deepcopy(self.obj_class_embed)
+            self.temporal_sub_bbox_embed = copy.deepcopy(self.sub_bbox_embed)
+            self.temporal_obj_bbox_embed = copy.deepcopy(self.obj_bbox_embed)
+        if self.rel_temporal_embed_head:
+            self.temporal_spatial_class_embed = copy.deepcopy(self.spatial_class_embed)
+            self.temporal_contacting_class_embed = copy.deepcopy(self.contacting_class_embed)
+
+    def forward(self, samples, targets=None, cur_idx=0):
+        if not isinstance(samples, NestedTensor):
+            samples = nested_tensor_from_tensor_list(samples)
+        features, pos = self.backbone(samples)
+        src, mask = features[-1].decompose()
+        assert mask is not None
+
+        embed_dict = {'subj_class_embed': self.subj_class_embed, 'obj_class_embed': self.obj_class_embed,
+                      'spatial_class_embed': self.spatial_class_embed,
+                      'contacting_class_embed': self.contacting_class_embed,
+                      'sub_bbox_embed': self.sub_bbox_embed, 'obj_bbox_embed': self.obj_bbox_embed}
+        hopd_out, interaction_decoder_out = self.transformer(
+            self.input_proj(src), mask, self.query_embed.weight, pos[-1], embed_dict, targets, cur_idx)[:2]
+
+        if self.ins_temporal_embed_head:
+            outputs_sub_coord = self.temporal_sub_bbox_embed(hopd_out).sigmoid()
+            outputs_obj_coord = self.temporal_obj_bbox_embed(hopd_out).sigmoid()
+            outputs_subj_class = self.temporal_subj_class_embed(hopd_out)
+            outputs_obj_class = self.temporal_obj_class_embed(hopd_out)
+        else:
+            outputs_sub_coord = self.sub_bbox_embed(hopd_out).sigmoid()
+            outputs_obj_coord = self.obj_bbox_embed(hopd_out).sigmoid()
+            outputs_subj_class = self.subj_class_embed(hopd_out)
+            outputs_obj_class = self.obj_class_embed(hopd_out)
+
+        if self.rel_temporal_embed_head:
+            outputs_spatial_class = self.temporal_spatial_class_embed(interaction_decoder_out)
+            outputs_contacting_class = self.temporal_contacting_class_embed(interaction_decoder_out)
+        else:
+            outputs_spatial_class = self.spatial_class_embed(interaction_decoder_out)
+            outputs_contacting_class = self.contacting_class_embed(interaction_decoder_out)
+
+        return {'pred_subj_logits': outputs_subj_class, 'pred_obj_logits': outputs_obj_class,
+                'pred_sub_boxes': outputs_sub_coord, 'pred_obj_boxes': outputs_obj_coord,
+                'pred_spatial_logits': outputs_spatial_class,
+                'pred_contacting_logits': outputs_contacting_class}
 
 class MLP(nn.Module):
     def __init__(self, input_dim, hidden_dim, output_dim, num_layers):
@@ -454,6 +527,55 @@ class SetCriterionDSGG(nn.Module):
 
         return losses
 
+class SetCriterionDSGGOO(SetCriterionDSGG):
+
+    def __init__(self, num_obj_classes, num_queries, matcher, weight_dict, eos_coef, losses, args):
+        super(SetCriterionDSGG, self).__init__()     # skip the parent init (it reads args.num_attn_classes)
+        self.num_obj_classes = num_obj_classes
+        self.num_queries = num_queries
+        self.num_spatial_classes = args.num_spatial_classes
+        self.num_contacting_classes = args.num_contacting_classes
+        self.matcher = matcher
+        self.weight_dict = weight_dict
+        self.eos_coef = eos_coef
+        self.losses = losses
+        empty_weight = torch.ones(self.num_obj_classes + 1)
+        empty_weight[-1] = self.eos_coef
+        self.register_buffer('empty_weight', empty_weight)
+        self.alpha = args.alpha
+
+    def loss_subj_labels(self, outputs, targets, indices, num_interactions, log=True):
+        src_logits = outputs['pred_subj_logits']
+        idx = self._get_src_permutation_idx(indices)
+        target_classes_o = torch.cat([t['subj_labels'][J] for t, (_, J) in zip(targets, indices)])
+        matched_logits = src_logits[idx]
+        if target_classes_o.numel() == 0:
+            losses = {'loss_subj_ce': matched_logits.sum() * 0}
+        else:
+            losses = {'loss_subj_ce': F.cross_entropy(matched_logits, target_classes_o)}
+        if log and target_classes_o.numel() > 0:
+            losses['subj_class_error'] = 100 - accuracy(matched_logits, target_classes_o)[0]
+        return losses
+
+    def loss_relation_labels(self, outputs, targets, indices, num_interactions):
+        spatial_probs = outputs['pred_spatial_logits'].reshape(-1, self.num_spatial_classes).sigmoid()
+        contacting_probs = outputs['pred_contacting_logits'].reshape(-1, self.num_contacting_classes).sigmoid()
+        idx = self._get_src_permutation_idx(indices)
+        idx = (idx[0].to(spatial_probs.device), idx[1].to(spatial_probs.device))
+        tgt_sp = torch.cat([t['spatial_labels'][J] for t, (_, J) in zip(targets, indices)])
+        tgt_co = torch.cat([t['contacting_labels'][J] for t, (_, J) in zip(targets, indices)])
+        sel_idx = idx[0] * outputs['pred_spatial_logits'].shape[1] + idx[1]
+        return {'loss_spatial_ce': self._neg_loss(spatial_probs[sel_idx], tgt_sp, alpha=self.alpha),
+                'loss_contacting_ce': self._neg_loss(contacting_probs[sel_idx], tgt_co, alpha=self.alpha)}
+
+    def get_loss(self, loss, outputs, targets, indices, num, **kwargs):
+        loss_map = {'subj_labels': self.loss_subj_labels, 'obj_labels': self.loss_obj_labels,
+                    'obj_cardinality': self.loss_obj_cardinality,
+                    'relation_labels': self.loss_relation_labels,
+                    'sub_obj_boxes': self.loss_sub_obj_boxes,
+                    'matching_labels': self.loss_matching_labels}
+        assert loss in loss_map, f'do you really want to compute {loss} loss?'
+        return loss_map[loss](outputs, targets, indices, num, **kwargs)
 
 class PostProcessDSGG(nn.Module):
 
@@ -498,8 +620,37 @@ class PostProcessDSGG(nn.Module):
 
         return results
 
+class PostProcessDSGGOO(nn.Module):
+    def __init__(self, args):
+        super().__init__()
+        self.use_matching = args.use_matching
 
-def build(args):
+    @torch.no_grad()
+    def forward(self, outputs, target_sizes):
+        out_subj_logits = outputs['pred_subj_logits']
+        out_obj_logits = outputs['pred_obj_logits']
+        out_sub_boxes, out_obj_boxes = outputs['pred_sub_boxes'], outputs['pred_obj_boxes']
+        assert len(out_obj_logits) == len(target_sizes) and target_sizes.shape[1] == 2
+
+        subj_scores, subj_labels = F.softmax(out_subj_logits, -1).max(-1)       # no [..., :-1] (Option A)
+        obj_scores, obj_labels = F.softmax(out_obj_logits, -1)[..., :-1].max(-1)
+        spatial_probs = outputs['pred_spatial_logits'].sigmoid()
+        contacting_probs = outputs['pred_contacting_logits'].sigmoid()
+        out_boxes = torch.cat([out_sub_boxes, out_obj_boxes], dim=1)
+        Q = out_sub_boxes.shape[1]
+
+        results = []
+        for i in range(len(target_sizes)):
+            results.append({
+                'pred_scores': torch.cat([subj_scores[i].cpu(), obj_scores[i].cpu()]).numpy(),
+                'pred_labels': torch.cat([subj_labels[i].cpu(), obj_labels[i].cpu()]).numpy(),
+                'pred_boxes': out_boxes[i].cpu().numpy(),
+                'pair_idx': torch.cat([torch.arange(Q)[:, None], torch.arange(Q, 2 * Q)[:, None]], dim=1).numpy(),
+                'spatial_distribution': spatial_probs[i].cpu().numpy(),
+                'contacting_distribution': contacting_probs[i].cpu().numpy()})
+        return results
+
+def build_ag(args):
 
     if 'ag' in args.dataset_file:
         num_classes = 36 + 1
@@ -555,6 +706,55 @@ def build(args):
 
     return model, criterion, postprocessors
 
+def build_star(args):
+
+    if 'star' in args.dataset_file:
+        num_classes = 36 + 1
+
+    device = torch.device(args.device)
+
+    matcher = build_matcher(args)
+    backbone = build_backbone(args)
+
+    cdn = build_cdn(args, matcher)
+
+    model = CDNDSGGOO(
+        backbone,
+        cdn,
+        num_obj_classes=num_classes,
+        num_queries=args.num_queries,
+        aux_loss=args.aux_loss,
+        args=args
+    )
+
+    weight_dict = {}
+    weight_dict['loss_subj_ce'] = args.obj_loss_coef
+    weight_dict['loss_obj_ce'] = args.obj_loss_coef
+    weight_dict['loss_spatial_ce'] = args.rel_loss_coef
+    weight_dict['loss_contacting_ce'] = args.rel_loss_coef
+    weight_dict['loss_sub_bbox'] = args.bbox_loss_coef
+    weight_dict['loss_obj_bbox'] = args.bbox_loss_coef
+    weight_dict['loss_sub_giou'] = args.giou_loss_coef
+    weight_dict['loss_obj_giou'] = args.giou_loss_coef
+    if args.use_matching:
+        weight_dict['loss_matching'] = args.matching_loss_coef
+
+    if args.aux_loss:
+        min_dec_layers_num = min(args.dec_layers_hopd, args.dec_layers_interaction)
+        aux_weight_dict = {}
+        for i in range(min_dec_layers_num - 1):
+            aux_weight_dict.update({k + f'_{i}': v for k, v in weight_dict.items()})
+        weight_dict.update(aux_weight_dict)
+
+    losses = ['obj_labels', 'relation_labels', 'sub_obj_boxes']
+
+    criterion = SetCriterionDSGGOO(num_classes, args.num_queries, matcher=matcher, weight_dict=weight_dict, \
+                                 eos_coef=args.eos_coef, losses=losses, args=args)
+
+    criterion.to(device)
+    postprocessors = {'dsgg': PostProcessDSGGOO(args)}
+
+    return model, criterion, postprocessors
 
 def make_fc(dim_in, hidden_dim, a=1):
     '''

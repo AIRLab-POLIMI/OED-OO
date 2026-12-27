@@ -1,7 +1,5 @@
 from pathlib import Path
 
-from pathlib import Path
-
 import torch
 import torch.utils.data
 from pycocotools import mask as coco_mask

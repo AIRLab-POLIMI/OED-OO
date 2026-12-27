@@ -108,11 +108,12 @@ class CDN(nn.Module):
         
         # Class Embedding MLP for coarse-to-fine query interaction
         obj_class_embed = class_embed_dict['obj_class_embed']
-        attn_class_embed = class_embed_dict['attn_class_embed']
         spatial_class_embed = class_embed_dict['spatial_class_embed']
         contacting_class_embed = class_embed_dict['contacting_class_embed']
         sub_bbox_embed = class_embed_dict['sub_bbox_embed']
         obj_bbox_embed = class_embed_dict['obj_bbox_embed']
+        attn_class_embed = class_embed_dict.get('attn_class_embed')   # None for STAR
+        subj_class_embed = class_embed_dict.get('subj_class_embed')   # None for AG
 
         n, c, h, w = src.shape
         src = src.flatten(2).permute(2, 0, 1)
@@ -302,30 +303,41 @@ class CDN(nn.Module):
 
         if self.query_temporal_interaction:
             ref_obj_prob = obj_class_embed(ref_ins_hs).softmax(-1)[..., :-1].max(-1)[0]
-            ref_attn_prob = attn_class_embed(ref_rel_hs).softmax(-1)[..., :-1].max(-1)[0]
             ref_spatial_prob = spatial_class_embed(ref_rel_hs).sigmoid().max(-1)[0]
             ref_contacting_prob = contacting_class_embed(ref_rel_hs).sigmoid().max(-1)[0]
 
             cur_concat_hs = torch.cat([cur_ins_hs, cur_rel_hs], dim=-1)
             ref_concat_hs = torch.cat([ref_ins_hs, ref_rel_hs], dim=-1)
 
-            overall_probs = ref_obj_prob * ref_attn_prob * ref_spatial_prob * ref_contacting_prob
+            overall_probs = ref_obj_prob * ref_spatial_prob * ref_contacting_prob
+            if attn_class_embed is not None:
+                overall_probs = overall_probs * attn_class_embed(ref_rel_hs).softmax(-1)[..., :-1].max(-1)[0]
+            if subj_class_embed is not None:
+                ref_subj_prob = subj_class_embed(ref_ins_hs).softmax(-1).max(-1)[0]   # no [..., :-1] under Option A
+                overall_probs = overall_probs * ref_subj_prob
 
             if self.one_temp:
                 if self.use_matched_query:
                     ref_obj_logits = obj_class_embed(ref_ins_hs)
                     ref_sub_bboxes = sub_bbox_embed(ref_ins_hs).sigmoid()
                     ref_obj_bboxes = obj_bbox_embed(ref_ins_hs).sigmoid()
-                    ref_attn_logits = attn_class_embed(ref_rel_hs)
                     ref_spatial_logits = spatial_class_embed(ref_rel_hs)
                     ref_contacting_logits = contacting_class_embed(ref_rel_hs)
+                    ref_attn_logits = attn_class_embed(ref_rel_hs) if attn_class_embed is not None else None
+                    ref_subj_logits = subj_class_embed(ref_ins_hs) if subj_class_embed is not None else None
 
-                    matched_ref_index_list = []
+                    Q = self.num_queries   # set in __init__ from args.num_queries, replaces the hardcoded 100
                     for i in range(self.num_ref_frames):
-                        outputs_ref_i = {'pred_obj_logits': ref_obj_logits[:, i*100:(i+1)*100, :], 'pred_sub_boxes': ref_sub_bboxes[:, i*100:(i+1)*100, :],\
-                                        'pred_obj_boxes': ref_obj_bboxes[:, i*100:(i+1)*100, :], 'pred_attn_logits': ref_attn_logits[:, i*100:(i+1)*100, :],\
-                                        'pred_spatial_logits': ref_spatial_logits[:, i*100:(i+1)*100, :], 'pred_contacting_logits': ref_contacting_logits[:, i*100:(i+1)*100, :]}
-                        targets_ref_i = [targets[i+1]]
+                        sl = slice(i * Q, (i + 1) * Q)
+                        outputs_ref_i = {'pred_obj_logits': ref_obj_logits[:, sl], 'pred_sub_boxes': ref_sub_bboxes[:, sl],
+                                        'pred_obj_boxes': ref_obj_bboxes[:, sl],
+                                        'pred_spatial_logits': ref_spatial_logits[:, sl],
+                                        'pred_contacting_logits': ref_contacting_logits[:, sl]}
+                        if ref_attn_logits is not None:
+                            outputs_ref_i['pred_attn_logits'] = ref_attn_logits[:, sl]
+                        if ref_subj_logits is not None:
+                            outputs_ref_i['pred_subj_logits'] = ref_subj_logits[:, sl]
+                        targets_ref_i = [targets[i + 1]]
                         indices_ref_i = self.matcher(outputs_ref_i, targets_ref_i)
                         for idx in indices_ref_i[0][0]:
                             matched_ref_index_list.append(idx.item() + i*100)

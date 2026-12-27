@@ -199,9 +199,9 @@ def get_args_parser():
 
 
 def main(args):
-    if args.dataset_file == 'ag_single' or args.dataset_file == 'star_single':
+    if 'single' in args.dataset_file:
         import util.misc as utils
-    elif args.dataset_file == 'ag_multi' or args.dataset_file == 'star_multi':
+    elif 'multi' in args.dataset_file:
         import util.misc_multi as utils
     else:
         AssertionError('No support for this dataset')
@@ -324,10 +324,10 @@ def main(args):
             temp_dict = {}
             remove_list = []
             for name in checkpoint['model'].keys():
-                if args.dataset_file == 'ag_single':
+                if 'single' in args.dataset_file:
                     if args.semantic_head and 'class' in name:
                         remove_list.append(name)
-                elif args.dataset_file == 'ag_multi':
+                elif 'multi' in args.dataset_file:
                     replaced_name = None
                     if args.temporal_decoder_init: # load temporal decoder weights
                         if 'transformer.decoder.layers.2' in name:

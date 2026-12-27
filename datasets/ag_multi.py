@@ -302,7 +302,7 @@ def build(image_set, args):
         "val": (root / "action-genome", root / "action-genome" / "annotations" / args.test_annotations_file),
     }
     img_folder, anno_file = PATHS[image_set]
-    dataset = DSGGDataset(img_folder, anno_file, transforms=make_coco_transforms(image_set), is_train=(not args.eval), 
+    dataset = DSGGDataset(img_folder, anno_file, transforms=make_coco_transforms(image_set), is_train=(not args.eval) or (image_set == 'val'), 
                           interval1=args.interval1, interval2=args.interval2, num_ref_frames=args.num_ref_frames, 
                           cache_mode=args.cache_mode, local_rank=get_local_rank(), local_size=get_local_size(), 
                           seq_sort=args.seq_sort, return_ref_targets=args.dsgg_task in ['sgcls', 'predcls'] or args.use_matched_query)
