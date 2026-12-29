@@ -23,6 +23,7 @@ def run_eval(device='0', ckpt_path=''):
                     --dec_layers_hopd 6 \
                     --dec_layers_interaction 6 \
                     --batch_size 1 \
+                    --query_temporal_interaction \
                     --num_workers 0 \
                     --freeze_mode 1 \
                     --use_nms_filter \

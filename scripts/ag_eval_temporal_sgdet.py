@@ -31,4 +31,4 @@ def run_eval(device='0', ckpt_path='exps/params/sgdet/temporal/checkpoint_3.pth'
 
 if __name__ == "__main__":
     device = '0'
-    run_eval(device=device, ckpt_path='exps/temporal_sgdet_agstar_partial/checkpoint_5.pth')
+    run_eval(device=device, ckpt_path='exps/temporal_sgdet_agstar_partial/checkpoint_best.pth')
